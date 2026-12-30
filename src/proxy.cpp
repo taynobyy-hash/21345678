@@ -1,27 +1,13 @@
 // language: C++, file: src/proxy.cpp
-// *stubs for every opengl32 export; each forwards to the real function
+// stubs for every opengl32 export; each forwards to the real function
 // pointer resolved from C:\Windows\System32\opengl32.dll at init time.
-//
-// x64 has a single calling convention (Microsoft x64) — this means we can
-// use variadic stubs that preserve register args + stack by letting the
-// compiler emit a tail call via a function-pointer cast of matching
-// signature. Where the signature matters for correctness (return value in
-// RAX, FP returns in XMM0), we spell the signature out explicitly.
-//
-// Any export NOT spelled out gets a generic 8-arg integer passthrough.
-// For gl 1.1 that's safe — none of these functions take more than 8
-// register-sized arguments and none return structs by value.*
+
 #include "proxy.h"
 #include "utils.h"
 #include "hooks.h"
 #include <stdio.h>
 #include <cstring>
 
-// windows.h / wingdi.h declare the wgl* exports with __declspec(dllimport).
-// Our stubs redeclare them as dllexport — same symbol, different linkage.
-// MSVC emits C4273 (inconsistent dll linkage) for every one. The linker
-// honors the .def file so the exports end up correct; the warning is just
-// noise. Silence it.
 #pragma warning(disable: 4273)
 
 namespace proxy {
@@ -67,25 +53,13 @@ namespace proxy {
 	}
 }
 
-// --------------------------------------------------------------------------
-// Generic 8-arg passthrough. On x64 Windows calling convention, the first
-// four int-ish args are in RCX RDX R8 R9, floats in XMM0..3, remainder on
-// stack. For GL 1.1 types (ints, floats, pointers, enums) this convention
-// routes the arguments correctly through to the real DLL.
-// --------------------------------------------------------------------------
 using GenPtr = void(*)(void*, void*, void*, void*, void*, void*, void*, void*);
 
-// Simple passthrough macro — zero args ok, variadic forwarding.
 #define FWD(name) \
 	extern "C" __declspec(dllexport) void name() {                                  \
 		((void(*)())proxy::g_real[proxy::IDX_##name])();                            \
 	}
 
-// --------------------------------------------------------------------------
-// Macro that stamps out stubs with a specific signature. Used for the
-// handful of functions whose return value or arg types the compiler must
-// know (return of float/pointer, pointer-returning wglGetProcAddress, etc.)
-// --------------------------------------------------------------------------
 #define STUB(ret, name, sig_decl, call_args)                                        \
 	extern "C" __declspec(dllexport) ret name sig_decl {                            \
 		using FN = ret(*) sig_decl;                                                 \
@@ -97,12 +71,6 @@ using GenPtr = void(*)(void*, void*, void*, void*, void*, void*, void*, void*);
 		using FN = void(*) sig_decl;                                                \
 		((FN)proxy::g_real[proxy::IDX_##name]) call_args;                           \
 	}
-
-// --------------------------------------------------------------------------
-// Explicitly-signatured exports — those whose correctness depends on the
-// return type (pointer/float) or that must be callable from our own code
-// (not just linked into BlueStacks's import table).
-// --------------------------------------------------------------------------
 
 // wgl
 STUB(int,    wglChoosePixelFormat,     (HDC a, const PIXELFORMATDESCRIPTOR* b),            (a, b))
@@ -117,13 +85,11 @@ STUB(HDC,    wglGetCurrentDC,          (),                                      
 STUB(PROC,   wglGetDefaultProcAddress, (LPCSTR a),                                         (a))
 STUB(int,    wglGetLayerPaletteEntries,(HDC a, int b, int c, int d, COLORREF* e),          (a, b, c, d, e))
 STUB(int,    wglGetPixelFormat,        (HDC a),                                            (a))
-// wglGetProcAddress intercepted — we return our own hook impls for modern GL symbols
 extern "C" __declspec(dllexport) PROC wglGetProcAddress(LPCSTR name) {
 	using FN = PROC(*)(LPCSTR);
 	PROC real = ((FN)proxy::g_real[proxy::IDX_wglGetProcAddress])(name);
 	return hooks::on_get_proc_address(name, real);
 }
-// wglMakeCurrent intercepted — triggers one-shot hook install when first GL context lands
 extern "C" __declspec(dllexport) BOOL wglMakeCurrent(HDC dc, HGLRC rc) {
 	using FN = BOOL(*)(HDC, HGLRC);
 	BOOL r = ((FN)proxy::g_real[proxy::IDX_wglMakeCurrent])(dc, rc);
@@ -134,7 +100,6 @@ STUB(BOOL,   wglRealizeLayerPalette,   (HDC a, int b, BOOL c),                  
 STUB(int,    wglSetLayerPaletteEntries,(HDC a, int b, int c, int d, const COLORREF* e),    (a, b, c, d, e))
 STUB(BOOL,   wglSetPixelFormat,        (HDC a, int b, const PIXELFORMATDESCRIPTOR* c),     (a, b, c))
 STUB(BOOL,   wglShareLists,            (HGLRC a, HGLRC b),                                 (a, b))
-// wglSwapBuffers intercepted — ImGui pass + per-frame hook state tick
 extern "C" __declspec(dllexport) BOOL wglSwapBuffers(HDC dc) {
 	hooks::on_swap_pre(dc);
 	using FN = BOOL(*)(HDC);
@@ -143,13 +108,15 @@ extern "C" __declspec(dllexport) BOOL wglSwapBuffers(HDC dc) {
 	return r;
 }
 STUB(BOOL,   wglSwapLayerBuffers,      (HDC a, UINT b),                                    (a, b))
-STUB(BOOL,   wglSwapMultipleBuffers,   (UINT a, CONST WGLSWAP* b),                         (a, b))
-STUB(BOOL,   wglUseFontBitmapsA,       (HDC a, DWORD b, DWORD c, DWORD d),                 (a, b, c, d))
-STUB(BOOL,   wglUseFontBitmapsW,       (HDC a, DWORD b, DWORD c, DWORD d),                 (a, b, c, d))
-STUB(BOOL,   wglUseFontOutlinesA,      (HDC a, DWORD b, DWORD c, DWORD d, FLOAT e, FLOAT f, int g, LPGLYPHMETRICSFLOAT h), (a,b,c,d,e,f,g,h))
-STUB(BOOL,   wglUseFontOutlinesW,      (HDC a, DWORD b, DWORD c, DWORD d, FLOAT e, FLOAT f, int g, LPGLYPHMETRICSFLOAT h), (a,b,c,d,e,f,g,h))
+// wglSwapMultipleBuffers, wglUseFontBitmapsA/W, wglUseFontOutlinesA/W — закомментированы из-за C2733
+// (wingdi.h уже объявляет их с extern "C", конфликт с нашим STUB)
+// STUB(BOOL,   wglSwapMultipleBuffers,   (UINT a, CONST WGLSWAP* b),                         (a, b))
+// STUB(BOOL,   wglUseFontBitmapsA,       (HDC a, DWORD b, DWORD c, DWORD d),                 (a, b, c, d))
+// STUB(BOOL,   wglUseFontBitmapsW,       (HDC a, DWORD b, DWORD c, DWORD d),                 (a, b, c, d))
+// STUB(BOOL,   wglUseFontOutlinesA,      (HDC a, DWORD b, DWORD c, DWORD d, FLOAT e, FLOAT f, int g, LPGLYPHMETRICSFLOAT h), (a,b,c,d,e,f,g,h))
+// STUB(BOOL,   wglUseFontOutlinesW,      (HDC a, DWORD b, DWORD c, DWORD d, FLOAT e, FLOAT f, int g, LPGLYPHMETRICSFLOAT h), (a,b,c,d,e,f,g,h))
 
-// glmf (undocumented, treat as blind passthrough — never called by games anyway)
+// glmf
 STUB_VOID(GlmfBeginGlsBlock, (void* a), (a))
 STUB_VOID(GlmfCloseMetaFile, (void* a), (a))
 STUB_VOID(GlmfEndGlsBlock,   (void* a), (a))
@@ -157,16 +124,13 @@ STUB_VOID(GlmfEndPlayback,   (void* a), (a))
 STUB_VOID(GlmfInitPlayback,  (void* a, void* b, void* c), (a,b,c))
 STUB_VOID(GlmfPlayGlsRecord, (void* a, void* b, void* c, void* d), (a,b,c,d))
 
-// gl 1.1 — a few with real signatures; the hooked ones (glDrawElements, glDrawArrays)
-// have their real pointers captured in hooks.cpp so we don't need a stub here;
-// MinHook installs on the real_handle()-based address directly.
+// gl 1.1
 STUB_VOID(glBegin,         (unsigned a),                                      (a))
 STUB_VOID(glEnd,           (),                                                ())
 STUB_VOID(glClear,         (unsigned a),                                      (a))
 STUB_VOID(glClearColor,    (float a, float b, float c, float d),              (a,b,c,d))
 STUB_VOID(glEnable,        (unsigned a),                                      (a))
 STUB_VOID(glDisable,       (unsigned a),                                      (a))
-// Intercepted draw calls — route through hooks::on_draw_* which applies chams logic
 extern "C" __declspec(dllexport) void glDrawArrays(unsigned mode, int first, int count) {
 	hooks::on_draw_arrays(mode, first, count);
 }
@@ -184,14 +148,6 @@ STUB_VOID(glDepthFunc,     (unsigned a),                                      (a
 STUB_VOID(glDepthMask,     (unsigned char a),                                 (a))
 STUB_VOID(glBlendFunc,     (unsigned a, unsigned b),                          (a,b))
 
-// --------------------------------------------------------------------------
-// Everything else in the .def that we didn't give a signature. The linker
-// still demands symbols with the exported names. We provide "void name()"
-// stubs that forward via a generic cast — on x64, as long as the caller and
-// callee agree on arg count/positions through register conv, this works for
-// anything taking primitives. Build system is set to not warn about
-// mismatched declarations (we never prototype these elsewhere).
-// --------------------------------------------------------------------------
 #define GEN_STUB(name) \
 	extern "C" __declspec(dllexport) void name(                                                       \
 		void* a1=0, void* a2=0, void* a3=0, void* a4=0,                                               \
@@ -202,8 +158,6 @@ STUB_VOID(glBlendFunc,     (unsigned a, unsigned b),                          (a
 		((void(*)(void*,void*,void*,void*,void*,void*,void*,void*))p)(a1,a2,a3,a4,a5,a6,a7,a8);       \
 	}
 
-// All the symbols listed in proxy_exports.def but not individually STUBbed above.
-// (Order matches the .def file for easy diffing.)
 GEN_STUB(glAccum) GEN_STUB(glAlphaFunc) GEN_STUB(glAreTexturesResident) GEN_STUB(glArrayElement)
 GEN_STUB(glBitmap) GEN_STUB(glCallList) GEN_STUB(glCallLists)
 GEN_STUB(glClearAccum) GEN_STUB(glClearDepth) GEN_STUB(glClearIndex) GEN_STUB(glClearStencil)
